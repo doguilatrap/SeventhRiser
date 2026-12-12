@@ -29,11 +29,13 @@ private:
     juce::TextButton recButton  { "REC" };
     juce::TextButton playButton { "PLAY" };
     juce::TextButton stopButton { "STOP" };
-    juce::TextButton clearButton { "CLEAR" };
+    juce::TextButton saveButton { "SAVE WAV" };
+    DragButton dragButton { "DRAG WAV" };
     juce::ToggleButton autoToggle { "AUTO START" };
     juce::AudioProcessorValueTreeState::ButtonAttachment autoAttachment;
 
     std::vector<std::unique_ptr<LabeledKnob>> knobs;
+    std::unique_ptr<juce::FileChooser> chooser;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SeventhRiserAudioProcessorEditor)
 };

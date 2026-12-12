@@ -39,7 +39,42 @@ private:
 };
 
 //==============================================================================
-// Visualizzatore della clip registrata con playhead
+// Pulsante che si puo' trascinare nel playlist di FL Studio: porta con se il WAV
+class DragButton : public juce::TextButton
+{
+public:
+    using juce::TextButton::TextButton;
+
+    std::function<juce::File()> prepareFile;
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        juce::TextButton::mouseDrag (e);
+
+        if (dragging || e.getDistanceFromDragStart() < 8 || ! prepareFile)
+            return;
+
+        const auto f = prepareFile();
+        if (! f.existsAsFile())
+            return;
+
+        dragging = true;
+        juce::DragAndDropContainer::performExternalDragDropOfFiles ({ f.getFullPathName() }, false, this,
+                                                                    [this] { dragging = false; });
+    }
+
+    void mouseUp (const juce::MouseEvent& e) override
+    {
+        dragging = false;
+        juce::TextButton::mouseUp (e);
+    }
+
+private:
+    bool dragging = false;
+};
+
+//==============================================================================
+// Mostra il riser finito (o la voce catturata) con playhead
 class WaveformView : public juce::Component
 {
 public:
@@ -65,37 +100,80 @@ public:
         g.drawHorizontalLine ((int) area.getCentreY(), area.getX(), area.getRight());
 
         const auto state = proc.getRiserState();
-        const int len = juce::jmin (proc.getClipLength(), proc.getClip().getNumSamples());
+        const bool ready = proc.isSwellReady();
         const float pulse = 0.5f + 0.5f * std::sin ((float) juce::Time::getMillisecondCounter() * 0.008f);
 
-        // stato in alto a destra
-        juce::String stateText = state == S::Recording ? "RECORDING"
+        juce::String stateText = state == S::Armed     ? "WAITING FOR VOICE"
+                               : state == S::Recording ? "RECORDING"
+                               : state == S::Building  ? "BUILDING"
                                : state == S::Playing   ? "RISING"
-                               : len > 0               ? "READY" : "EMPTY";
+                               : ready                 ? "READY" : "EMPTY";
+
         g.setFont (neon::makeFont (12.0f, true, 0.2f));
-        g.setColour (state == S::Recording ? neon::rec.withAlpha (0.5f + 0.5f * pulse)
-                                           : state == S::Playing ? neon::cyan : neon::violet);
+        const bool hot = state == S::Armed || state == S::Recording;
+        g.setColour (hot ? neon::rec.withAlpha (0.5f + 0.5f * pulse)
+                         : state == S::Playing || state == S::Building ? neon::cyan : neon::violet);
         g.drawText (stateText, r.reduced (16.0f, 6.0f).toNearestInt(), juce::Justification::topRight);
 
-        if (len <= 0)
+        if (ready)
+        {
+            const int len = juce::jmin (proc.getSwellLength(), proc.getSwell().getNumSamples());
+            drawPeaks (g, area, proc.getSwell(), len);
+
+            // dove inizia la voce nel file
+            const int tail = proc.getSwellTail();
+            if (len > 0 && tail > 0 && tail < len)
+            {
+                const float mx = area.getX() + area.getWidth() * (float) tail / (float) len;
+                g.setColour (neon::violet.withAlpha (0.35f));
+                g.fillRect (mx - 3.0f, area.getY(), 6.0f, area.getHeight());
+                g.setColour (neon::violet);
+                g.fillRect (mx - 1.0f, area.getY(), 2.0f, area.getHeight());
+
+                g.setFont (neon::makeFont (11.0f, true, 0.15f));
+                g.drawText ("VOCAL", juce::Rectangle<float> (mx + 6.0f, area.getY() - 18.0f, 80.0f, 16.0f).toNearestInt(),
+                            juce::Justification::centredLeft);
+            }
+
+            g.setColour (neon::text.withAlpha (0.6f));
+            g.setFont (neon::makeFont (11.0f, false, 0.1f));
+            g.drawText ("FILE STARTS " + juce::String (proc.getTailBeats(), 1) + " BEATS BEFORE THE VOCAL",
+                        r.reduced (16.0f, 6.0f).toNearestInt(), juce::Justification::bottomLeft);
+
+            if (state == S::Playing)
+            {
+                const float px = area.getX() + proc.getRingValue() * area.getWidth();
+                g.setColour (neon::cyan.withAlpha (0.08f));
+                g.fillRect (area.getX(), area.getY(), px - area.getX(), area.getHeight());
+                g.setColour (neon::cyan.withAlpha (0.25f));
+                g.fillRect (px - 3.0f, area.getY(), 6.0f, area.getHeight());
+                g.setColour (neon::cyan);
+                g.fillRect (px - 1.0f, area.getY(), 2.0f, area.getHeight());
+            }
+        }
+        else if ((state == S::Recording || state == S::Building) && proc.getClipLength() > 0)
+        {
+            drawPeaks (g, area, proc.getClip(), juce::jmin (proc.getClipLength(), proc.getClip().getNumSamples()));
+        }
+        else
         {
             g.setColour (neon::text.withAlpha (0.45f));
             g.setFont (neon::makeFont (14.0f, false, 0.1f));
-            g.drawText (state == S::Recording ? "LISTENING..."
-                                              : "PRESS REC, PLAY YOUR VOCAL, PRESS REC AGAIN",
+            g.drawText (state == S::Armed ? "PRESS PLAY IN FL STUDIO: CAPTURE STARTS AT THE FIRST SOUND"
+                                          : "PRESS REC, THEN PLAY THE START OF THE VOCAL",
                         area.toNearestInt(), juce::Justification::centred);
-            return;
         }
+    }
 
-        // durata in alto a sinistra
-        g.setColour (neon::text.withAlpha (0.7f));
-        g.setFont (neon::makeFont (12.0f, true, 0.1f));
-        g.drawText (juce::String ((double) len / proc.getSampleRateHz(), 1) + " s",
-                    r.reduced (16.0f, 6.0f).toNearestInt(), juce::Justification::topLeft);
+private:
+    static void drawPeaks (juce::Graphics& g, juce::Rectangle<float> area,
+                           const juce::AudioBuffer<float>& buf, int len)
+    {
+        if (len <= 0)
+            return;
 
-        // forma d'onda
-        const float* dl = proc.getClip().getReadPointer (0);
-        const float* dr = proc.getClip().getReadPointer (1);
+        const float* dl = buf.getReadPointer (0);
+        const float* dr = buf.getReadPointer (1);
         const int bins = juce::jmax (1, (int) area.getWidth());
 
         g.setGradientFill (juce::ColourGradient (neon::violet, area.getX(), 0.0f,
@@ -114,28 +192,13 @@ public:
             const float h = juce::jmax (1.0f, pk * area.getHeight() * 0.5f);
             g.fillRect (area.getX() + (float) x, area.getCentreY() - h, 1.0f, h * 2.0f);
         }
-
-        // playhead
-        if (state == S::Playing)
-        {
-            const float px = area.getX() + proc.getPlayProgress() * area.getWidth();
-
-            g.setColour (neon::cyan.withAlpha (0.08f));
-            g.fillRect (area.getX(), area.getY(), px - area.getX(), area.getHeight());
-
-            g.setColour (neon::cyan.withAlpha (0.25f));
-            g.fillRect (px - 3.0f, area.getY(), 6.0f, area.getHeight());
-            g.setColour (neon::cyan);
-            g.fillRect (px - 1.0f, area.getY(), 2.0f, area.getHeight());
-        }
     }
 
-private:
     SeventhRiserAudioProcessor& proc;
 };
 
 //==============================================================================
-// Anello centrale che mostra quanto "e' salito" il riser
+// Anello centrale: avanzamento della costruzione o della riproduzione
 class RiseRing : public juce::Component
 {
 public:
@@ -148,8 +211,9 @@ public:
         const auto c = b.getCentre();
 
         const float start = -2.356f, end = 2.356f; // +-135 gradi
-        const float v = juce::jlimit (0.0f, 1.0f, proc.getRiseAmount());
+        const float v = juce::jlimit (0.0f, 1.0f, proc.getRingValue());
         const float angle = start + v * (end - start);
+        const bool building = proc.getRiserState() == SeventhRiserAudioProcessor::State::Building;
 
         juce::Path track;
         track.addCentredArc (c.x, c.y, radius, radius, 0.0f, start, end, true);
@@ -176,14 +240,14 @@ public:
         }
 
         g.setColour (juce::Colours::white);
-        g.setFont (neon::makeFont (44.0f, true));
+        g.setFont (neon::makeFont (40.0f, true));
         g.drawText (juce::String (juce::roundToInt (v * 100.0f)) + "%",
                     juce::Rectangle<float> (c.x - 70.0f, c.y - 32.0f, 140.0f, 50.0f).toNearestInt(),
                     juce::Justification::centred);
 
         g.setColour (neon::cyan);
         g.setFont (neon::makeFont (14.0f, true, 0.4f));
-        g.drawText ("RISE",
+        g.drawText (building ? "BUILD" : "RISE",
                     juce::Rectangle<float> (c.x - 70.0f, c.y + 16.0f, 140.0f, 20.0f).toNearestInt(),
                     juce::Justification::centred);
     }

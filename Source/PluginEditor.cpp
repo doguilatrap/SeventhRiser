@@ -9,29 +9,59 @@ SeventhRiserAudioProcessorEditor::SeventhRiserAudioProcessorEditor (SeventhRiser
 {
     setLookAndFeel (&lnf);
     setResizable (true, true);
-    setResizeLimits (560, 380, 1200, 800);
+    setResizeLimits (640, 400, 1200, 800);
     setSize (720, 480);
 
     addAndMakeVisible (wave);
     addAndMakeVisible (ring);
 
     recButton.setName ("rec");
-    for (auto* b : { &recButton, &playButton, &stopButton, &clearButton })
+    for (auto* b : { &recButton, &playButton, &stopButton, &saveButton })
         addAndMakeVisible (*b);
+    addAndMakeVisible (dragButton);
     addAndMakeVisible (autoToggle);
 
     using P = SeventhRiserAudioProcessor;
-    recButton.onClick   = [this] { processor.sendCommand (P::CmdToggleRec); };
-    playButton.onClick  = [this] { processor.sendCommand (P::CmdPlay); };
-    stopButton.onClick  = [this] { processor.sendCommand (P::CmdStop); };
-    clearButton.onClick = [this] { processor.sendCommand (P::CmdClear); };
+    recButton.onClick  = [this] { processor.sendCommand (P::CmdRec); };
+    playButton.onClick = [this] { processor.sendCommand (P::CmdPlay); };
+    stopButton.onClick = [this] { processor.sendCommand (P::CmdStop); };
+
+    // SAVE WAV: scegli dove salvare il riser
+    saveButton.onClick = [this]
+    {
+        chooser = std::make_unique<juce::FileChooser> (
+            "Save riser as WAV",
+            juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("SeventhRiser_riser.wav"),
+            "*.wav");
+
+        juce::Component::SafePointer<SeventhRiserAudioProcessorEditor> safe (this);
+
+        chooser->launchAsync (juce::FileBrowserComponent::saveMode
+                                  | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::warnAboutOverwriting,
+                              [safe] (const juce::FileChooser& fc)
+                              {
+                                  if (safe == nullptr)
+                                      return;
+
+                                  const auto f = fc.getResult();
+                                  if (f != juce::File())
+                                      safe->processor.exportWav (f.withFileExtension ("wav"));
+                              });
+    };
+
+    // DRAG WAV: trascina il file direttamente nel playlist
+    dragButton.prepareFile = [this]
+    {
+        const auto f = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                           .getChildFile ("SeventhRiser_riser.wav");
+        return processor.exportWav (f);
+    };
 
     struct KnobDef { const char* id; const char* label; };
     const KnobDef defs[] = {
-        { "pitch",   "PITCH"    }, { "hp",     "HP SWEEP" }, { "delay", "DELAY"  },
-        { "reverb",  "REVERB"   }, { "stutter","STUTTER"  }, { "width", "WIDTH"  },
-        { "deess",   "DE-ESS"   }, { "comp",   "COMP"     }, { "curve", "CURVE"  },
-        { "tail",    "TAIL"     }, { "mix",    "MIX"      }, { "out",   "OUTPUT" }
+        { "capture", "CAPTURE" }, { "length", "LENGTH" }, { "decay",  "DECAY"  },
+        { "damp",    "DAMP"    }, { "width",  "WIDTH"  }, { "out",    "OUTPUT" }
     };
 
     for (auto& d : defs)
@@ -54,9 +84,13 @@ void SeventhRiserAudioProcessorEditor::timerCallback()
     using S = SeventhRiserAudioProcessor::State;
     const auto state = processor.getRiserState();
 
-    recButton.setToggleState (state == S::Recording, juce::dontSendNotification);
-    recButton.setButtonText (state == S::Recording ? "STOP REC" : "REC");
+    recButton.setToggleState (state == S::Armed || state == S::Recording, juce::dontSendNotification);
+    recButton.setButtonText (state == S::Armed ? "ARMED" : state == S::Recording ? "STOP REC" : "REC");
     playButton.setToggleState (state == S::Playing, juce::dontSendNotification);
+
+    const float a = processor.isSwellReady() ? 1.0f : 0.4f;
+    saveButton.setAlpha (a);
+    dragButton.setAlpha (a);
 
     wave.repaint();
     ring.repaint();
@@ -95,7 +129,7 @@ void SeventhRiserAudioProcessorEditor::paint (juce::Graphics& g)
 
     g.setColour (neon::violet.withAlpha (0.8f));
     g.setFont (neon::makeFont (12.0f, true, 0.3f));
-    g.drawText ("VOCAL RISER ENGINE", juce::Rectangle<int> (getWidth() - 330, 14, 300, 36),
+    g.drawText ("REVERSE VOCAL RISER", juce::Rectangle<int> (getWidth() - 330, 14, 300, 36),
                 juce::Justification::centredRight);
 
     // linea sotto l'header
@@ -115,12 +149,15 @@ void SeventhRiserAudioProcessorEditor::resized()
     content.removeFromTop (8);
 
     auto transport = content.removeFromTop (36);
-    for (auto* btn : { &recButton, &playButton, &stopButton, &clearButton })
+    autoToggle.setBounds (transport.removeFromRight (150));
+
+    const int btnW = juce::jlimit (60, 96, (transport.getWidth() - 40) / 5);
+    for (auto* btn : { &recButton, &playButton, &stopButton, &saveButton })
     {
-        btn->setBounds (transport.removeFromLeft (96));
+        btn->setBounds (transport.removeFromLeft (btnW));
         transport.removeFromLeft (8);
     }
-    autoToggle.setBounds (transport.removeFromRight (150));
+    dragButton.setBounds (transport.removeFromLeft (btnW));
 
     content.removeFromTop (8);
 
@@ -128,7 +165,7 @@ void SeventhRiserAudioProcessorEditor::resized()
     ring.setBounds (content.removeFromLeft (ringW));
     content.removeFromLeft (12);
 
-    const int cols = 6, rows = 2;
+    const int cols = 3, rows = 2;
     const int cellW = content.getWidth() / cols;
     const int cellH = content.getHeight() / rows;
 

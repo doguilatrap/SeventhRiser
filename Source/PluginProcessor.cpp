@@ -1,5 +1,7 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include <algorithm>
+#include <cmath>
 
 namespace
 {
@@ -31,18 +33,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout SeventhRiserAudioProcessor::
 
     juce::AudioProcessorValueTreeState::ParameterLayout layout;
 
-    layout.add (std::make_unique<P> (ID { "pitch", 1 },   "Pitch",    R (0.0f, 24.0f, 0.1f),  12.0f, unitAttr ("st")));
-    layout.add (std::make_unique<P> (ID { "hp", 1 },      "HP Sweep", R (0.0f, 1.0f, 0.001f), 0.6f,  percentAttr()));
-    layout.add (std::make_unique<P> (ID { "delay", 1 },   "Delay",    R (0.0f, 1.0f, 0.001f), 0.5f,  percentAttr()));
-    layout.add (std::make_unique<P> (ID { "reverb", 1 },  "Reverb",   R (0.0f, 1.0f, 0.001f), 0.5f,  percentAttr()));
-    layout.add (std::make_unique<P> (ID { "stutter", 1 }, "Stutter",  R (0.0f, 1.0f, 0.001f), 0.4f,  percentAttr()));
-    layout.add (std::make_unique<P> (ID { "width", 1 },   "Width",    R (0.0f, 1.0f, 0.001f), 0.5f,  percentAttr()));
-    layout.add (std::make_unique<P> (ID { "deess", 1 },   "De-Ess",   R (0.0f, 1.0f, 0.001f), 0.3f,  percentAttr()));
-    layout.add (std::make_unique<P> (ID { "comp", 1 },    "Comp",     R (0.0f, 1.0f, 0.001f), 0.3f,  percentAttr()));
-    layout.add (std::make_unique<P> (ID { "curve", 1 },   "Curve",    R (-1.0f, 1.0f, 0.001f), 0.3f, percentAttr()));
-    layout.add (std::make_unique<P> (ID { "tail", 1 },    "Tail",     R (0.0f, 4.0f, 0.1f),   1.5f,  unitAttr ("s")));
-    layout.add (std::make_unique<P> (ID { "mix", 1 },     "Mix",      R (0.0f, 1.0f, 0.001f), 1.0f,  percentAttr()));
-    layout.add (std::make_unique<P> (ID { "out", 1 },     "Output",   R (-24.0f, 6.0f, 0.1f), 0.0f,  unitAttr ("dB")));
+    // quanta voce catturare (dalla primissima parte)
+    layout.add (std::make_unique<P> (ID { "capture", 1 }, "Capture", R (0.2f, 8.0f, 0.1f),  2.0f,  unitAttr ("s")));
+    // durata della salita, in battute (la coda del riverbero)
+    layout.add (std::make_unique<P> (ID { "length", 1 },  "Length",  R (0.5f, 32.0f, 0.5f), 4.0f,  unitAttr ("beats")));
+    // decay del riverbero
+    layout.add (std::make_unique<P> (ID { "decay", 1 },   "Decay",   R (0.5f, 1.0f, 0.001f), 0.92f, percentAttr()));
+    // smorzamento alte frequenze (piu alto = piu scuro)
+    layout.add (std::make_unique<P> (ID { "damp", 1 },    "Damp",    R (0.0f, 1.0f, 0.001f), 0.35f, percentAttr()));
+    layout.add (std::make_unique<P> (ID { "width", 1 },   "Width",   R (0.0f, 1.0f, 0.001f), 1.0f,  percentAttr()));
+    layout.add (std::make_unique<P> (ID { "out", 1 },     "Output",  R (-24.0f, 6.0f, 0.1f), 0.0f,  unitAttr ("dB")));
     layout.add (std::make_unique<juce::AudioParameterBool> (ID { "autostart", 1 }, "Auto Start", false));
 
     return layout;
@@ -55,17 +55,11 @@ SeventhRiserAudioProcessor::SeventhRiserAudioProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "PARAMS", createLayout())
 {
-    pPitch   = apvts.getRawParameterValue ("pitch");
-    pHp      = apvts.getRawParameterValue ("hp");
-    pDelay   = apvts.getRawParameterValue ("delay");
-    pReverb  = apvts.getRawParameterValue ("reverb");
-    pStutter = apvts.getRawParameterValue ("stutter");
+    pCapture = apvts.getRawParameterValue ("capture");
+    pLength  = apvts.getRawParameterValue ("length");
+    pDecay   = apvts.getRawParameterValue ("decay");
+    pDamp    = apvts.getRawParameterValue ("damp");
     pWidth   = apvts.getRawParameterValue ("width");
-    pDeess   = apvts.getRawParameterValue ("deess");
-    pComp    = apvts.getRawParameterValue ("comp");
-    pCurve   = apvts.getRawParameterValue ("curve");
-    pTail    = apvts.getRawParameterValue ("tail");
-    pMix     = apvts.getRawParameterValue ("mix");
     pOut     = apvts.getRawParameterValue ("out");
     pAuto    = apvts.getRawParameterValue ("autostart");
 }
@@ -76,73 +70,101 @@ bool SeventhRiserAudioProcessor::isBusesLayoutSupported (const BusesLayout& layo
         && layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
 }
 
-void SeventhRiserAudioProcessor::prepareToPlay (double sr, int samplesPerBlock)
+void SeventhRiserAudioProcessor::prepareToPlay (double sr, int)
 {
     sampleRate = sr;
 
-    const int needed = (int) (sr * kMaxClipSeconds);
-    if (clip.getNumSamples() < needed)
+    const int clipNeeded  = (int) (sr * kMaxCaptureSeconds) + 1;
+    const int swellNeeded = (int) (sr * (kMaxCaptureSeconds + kMaxTailSeconds)) + 1;
+
+    if (clip.getNumSamples() < clipNeeded || swell.getNumSamples() < swellNeeded)
     {
-        clip.setSize (2, needed);
+        clip.setSize (2, clipNeeded);
         clip.clear();
+        swell.setSize (2, swellNeeded);
+        swell.clear();
         clipLength.store (0);
     }
 
-    wet.setSize (2, juce::jmax (samplesPerBlock, 512));
-
-    juce::dsp::ProcessSpec spec { sr, (juce::uint32) juce::jmax (samplesPerBlock, 512), 2 };
-
-    pitch.prepare (sr);
-    delayLine.prepare (sr);
-    comp.prepare (sr);
-    deesser.prepare (spec);
-    stutter.prepare (sr);
-
-    for (auto& f : hp)
-    {
-        f.prepare (spec);
-        f.setType (juce::dsp::StateVariableTPTFilterType::highpass);
-    }
-
     reverb.setSampleRate (sr);
-
-    stateAtomic.store ((int) State::Idle);
-    resetDsp();
-}
-
-void SeventhRiserAudioProcessor::resetDsp()
-{
-    pitch.reset();
-    delayLine.reset();
-    comp.reset();
-    deesser.reset();
-    stutter.reset();
-    for (auto& f : hp)
-        f.reset();
     reverb.reset();
-    ratioS = 1.0f;
-    prShaped = 0.0f;
+
+    // il riser va ricostruito: ripartiamo da zero
+    stateAtomic.store ((int) State::Idle);
+    swellReady.store (false);
+    swellLength.store (0);
+    ++buildGeneration;
+    lastBuilt = BuildParams{};
+    playAfterBuild = false;
+    ringValue.store (0.0f);
 }
 
 //==============================================================================
-void SeventhRiserAudioProcessor::startRecording()
+// Registrazione
+void SeventhRiserAudioProcessor::armRecording()
 {
     if (clip.getNumSamples() == 0)
         return;
 
-    clipLength.store (0);
-    recPos = 0;
-    playProgress.store (0.0f);
-    riseAmount.store (0.0f);
-    stateAtomic.store ((int) State::Recording);
+    playAfterBuild = false;
+    ringValue.store (0.0f);
+    stateAtomic.store ((int) State::Armed);
 }
 
-void SeventhRiserAudioProcessor::stopRecording()
+void SeventhRiserAudioProcessor::processArmed (juce::AudioBuffer<float>& buffer, int n)
+{
+    const float* L = buffer.getReadPointer (0);
+    const float* R = buffer.getReadPointer (1);
+
+    int idx = -1;
+    for (int i = 0; i < n; ++i)
+    {
+        if (std::max (std::abs (L[i]), std::abs (R[i])) > 0.003f) // circa -50 dB
+        {
+            idx = i;
+            break;
+        }
+    }
+
+    if (idx < 0)
+        return;
+
+    // primo suono trovato: parte la cattura da qui
+    recPos = 0;
+    captureSamples = juce::jmax (1, (int) ((double) pCapture->load() * sampleRate));
+    clipLength.store (0);
+    swellReady.store (false);
+    ++buildGeneration;
+    lastBuilt = BuildParams{};
+    stateAtomic.store ((int) State::Recording);
+
+    writeCapture (buffer, idx, n);
+}
+
+void SeventhRiserAudioProcessor::writeCapture (juce::AudioBuffer<float>& buffer, int start, int n)
+{
+    const int cap = juce::jmin (clip.getNumSamples(), captureSamples);
+    const int toWrite = juce::jmin (n - start, cap - recPos);
+
+    if (toWrite > 0)
+    {
+        clip.copyFrom (0, recPos, buffer, 0, start, toWrite);
+        clip.copyFrom (1, recPos, buffer, 1, start, toWrite);
+        recPos += toWrite;
+        clipLength.store (recPos);
+    }
+
+    if (recPos >= cap)
+        finishRecording();
+}
+
+void SeventhRiserAudioProcessor::finishRecording()
 {
     if (recPos < (int) (sampleRate * 0.1)) // meno di 0.1 s: scartata
     {
         recPos = 0;
         clipLength.store (0);
+        playAfterBuild = false;
     }
     else
     {
@@ -152,56 +174,224 @@ void SeventhRiserAudioProcessor::stopRecording()
     stateAtomic.store ((int) State::Idle);
 }
 
+//==============================================================================
+// Costruzione del riser: reverse -> reverb lungo con coda -> reverse
+SeventhRiserAudioProcessor::BuildParams SeventhRiserAudioProcessor::currentBuildParams (double bpm) const
+{
+    BuildParams p;
+    p.beats   = pLength->load();
+    p.decay   = pDecay->load();
+    p.damp    = pDamp->load();
+    p.width   = pWidth->load();
+    p.bpm     = (float) bpm;
+    p.clipLen = clipLength.load();
+    return p;
+}
+
+void SeventhRiserAudioProcessor::startBuild (const BuildParams& p)
+{
+    building = p;
+    swellReady.store (false);
+    ++buildGeneration;
+
+    const double tailSec = juce::jlimit (0.25, kMaxTailSeconds, (double) p.beats * 60.0 / (double) p.bpm);
+    buildTotal  = juce::jmin (p.clipLen + (int) (tailSec * sampleRate), swell.getNumSamples());
+    tailSamples = buildTotal - p.clipLen;
+    buildPos = 0;
+
+    swellTail.store (tailSamples);
+    swellLength.store (buildTotal);
+
+    juce::Reverb::Parameters rp;
+    rp.roomSize   = p.decay;
+    rp.damping    = p.damp;
+    rp.width      = p.width;
+    rp.wetLevel   = 0.33f;
+    rp.dryLevel   = 0.0f;   // solo riverbero
+    rp.freezeMode = 0.0f;
+
+    reverb.reset();
+    reverb.setParameters (rp);
+
+    ringValue.store (0.0f);
+    stateAtomic.store ((int) State::Building);
+}
+
+void SeventhRiserAudioProcessor::buildStep()
+{
+    const int chunk = juce::jmin (8192, buildTotal - buildPos);
+
+    if (chunk > 0)
+    {
+        float* swL = swell.getWritePointer (0) + buildPos;
+        float* swR = swell.getWritePointer (1) + buildPos;
+        const float* cl = clip.getReadPointer (0);
+        const float* cr = clip.getReadPointer (1);
+        const int clipLen = building.clipLen;
+
+        // 1) clip al contrario, seguita da silenzio (la coda del riverbero)
+        for (int i = 0; i < chunk; ++i)
+        {
+            const int src = clipLen - 1 - (buildPos + i);
+            swL[i] = src >= 0 ? cl[src] : 0.0f;
+            swR[i] = src >= 0 ? cr[src] : 0.0f;
+        }
+
+        // 2) riverbero con decay alto
+        reverb.processStereo (swL, swR, chunk);
+        buildPos += chunk;
+    }
+
+    ringValue.store (buildTotal > 0 ? (float) buildPos / (float) buildTotal : 1.0f);
+
+    if (buildPos >= buildTotal)
+        finishBuild();
+}
+
+void SeventhRiserAudioProcessor::finishBuild()
+{
+    float* a = swell.getWritePointer (0);
+    float* b = swell.getWritePointer (1);
+
+    // 3) reverse di nuovo: la coda del riverbero ora sale verso la voce
+    std::reverse (a, a + buildTotal);
+    std::reverse (b, b + buildTotal);
+
+    float peak = 0.0f;
+    for (int i = 0; i < buildTotal; ++i)
+        peak = std::max ({ peak, std::abs (a[i]), std::abs (b[i]) });
+
+    const float norm = peak > 1.0e-6f ? 0.9f / peak : 1.0f;
+    for (int i = 0; i < buildTotal; ++i)
+    {
+        a[i] *= norm;
+        b[i] *= norm;
+    }
+
+    // micro fade per evitare click
+    const int fadeIn = juce::jmin (buildTotal, (int) (0.01 * sampleRate));
+    for (int i = 0; i < fadeIn; ++i)
+    {
+        const float g = (float) i / (float) fadeIn;
+        a[i] *= g;
+        b[i] *= g;
+    }
+
+    const int fadeOut = juce::jmin (buildTotal, (int) (0.003 * sampleRate));
+    for (int i = 0; i < fadeOut; ++i)
+    {
+        const float g = (float) i / (float) fadeOut;
+        a[buildTotal - 1 - i] *= g;
+        b[buildTotal - 1 - i] *= g;
+    }
+
+    lastBuilt = building;
+    swellReady.store (true);
+    ++buildGeneration;
+    ringValue.store (0.0f);
+    stateAtomic.store ((int) State::Idle);
+
+    if (playAfterBuild)
+    {
+        playAfterBuild = false;
+        startPlayback();
+    }
+}
+
+//==============================================================================
+// Riproduzione (anteprima)
 void SeventhRiserAudioProcessor::startPlayback()
 {
-    if (clipLength.load() <= 0)
+    if (! swellReady.load())
         return;
 
-    resetDsp();
     playPos = 0;
-    playProgress.store (0.0f);
-    riseAmount.store (0.0f);
+    ringValue.store (0.0f);
     stateAtomic.store ((int) State::Playing);
 }
 
 void SeventhRiserAudioProcessor::stopPlayback()
 {
     stateAtomic.store ((int) State::Idle);
-    playProgress.store (0.0f);
-    riseAmount.store (0.0f);
+    ringValue.store (0.0f);
 }
 
+void SeventhRiserAudioProcessor::renderPlayback (juce::AudioBuffer<float>& buffer, int n)
+{
+    const int len = juce::jmin (swellLength.load(), swell.getNumSamples());
+    const float g = juce::Decibels::decibelsToGain (pOut->load());
+
+    const float* s0 = swell.getReadPointer (0);
+    const float* s1 = swell.getReadPointer (1);
+    float* L = buffer.getWritePointer (0);
+    float* R = buffer.getWritePointer (1);
+
+    // il riser si somma all'ingresso: la voce del progetto continua a passare
+    for (int i = 0; i < n && playPos < len; ++i, ++playPos)
+    {
+        L[i] += g * s0[playPos];
+        R[i] += g * s1[playPos];
+    }
+
+    ringValue.store (len > 0 ? (float) playPos / (float) len : 0.0f);
+
+    if (playPos >= len)
+        stopPlayback();
+}
+
+//==============================================================================
 void SeventhRiserAudioProcessor::handleCommand (int cmd)
 {
     switch (cmd)
     {
-        case CmdToggleRec:
-            if (getRiserState() == State::Recording)
-                stopRecording();
-            else
-                startRecording();
+        case CmdRec:
+            switch (getRiserState())
+            {
+                case State::Armed:     stateAtomic.store ((int) State::Idle); break;
+                case State::Recording: finishRecording(); break;
+                default:               armRecording(); break;
+            }
             break;
 
         case CmdPlay:
-            if (getRiserState() == State::Recording)
-                stopRecording();
-            startPlayback();
+            switch (getRiserState())
+            {
+                case State::Recording:
+                    finishRecording();
+                    playAfterBuild = true;
+                    break;
+                case State::Idle:
+                    if (swellReady.load())
+                        startPlayback();
+                    else if (clipLength.load() > 0)
+                        playAfterBuild = true;
+                    break;
+                case State::Building:  playAfterBuild = true; break;
+                case State::Playing:   startPlayback(); break;
+                case State::Armed:     break;
+            }
             break;
 
         case CmdStop:
-            if (getRiserState() == State::Recording)
-                stopRecording();
-            else
-                stopPlayback();
+            playAfterBuild = false;
+            switch (getRiserState())
+            {
+                case State::Playing:   stopPlayback(); break;
+                case State::Recording: finishRecording(); break;
+                case State::Armed:     stateAtomic.store ((int) State::Idle); break;
+                default: break;
+            }
             break;
 
         case CmdClear:
             stateAtomic.store ((int) State::Idle);
             clipLength.store (0);
-            recPos = 0;
-            playPos = 0;
-            playProgress.store (0.0f);
-            riseAmount.store (0.0f);
+            swellLength.store (0);
+            swellReady.store (false);
+            ++buildGeneration;
+            lastBuilt = BuildParams{};
+            playAfterBuild = false;
+            ringValue.store (0.0f);
             break;
 
         default:
@@ -231,187 +421,80 @@ void SeventhRiserAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         }
     }
 
-    bpm = juce::jlimit (30.0, 300.0, bpm);
+    bpm = juce::jlimit (30.0, 300.0, std::round (bpm * 10.0) / 10.0);
 
     handleCommand (pendingCommand.exchange (0));
 
-    // Auto start: parte da solo quando premi play nel DAW
+    // Auto start: il riser parte quando premi play nel DAW
     if (pAuto->load() > 0.5f && hostPlaying && ! wasHostPlaying
-        && getRiserState() == State::Idle && clipLength.load() > 0)
+        && getRiserState() == State::Idle && swellReady.load())
         startPlayback();
 
     wasHostPlaying = hostPlaying;
 
-    switch (getRiserState())
+    auto st = getRiserState();
+
+    // Se cambi manopole (o il tempo), il riser si ricostruisce da solo
+    if (st == State::Idle && clipLength.load() > 0)
     {
-        case State::Recording: recordBlock (buffer, n); break;
-        case State::Playing:   renderRiser (buffer, n, bpm); break;
+        const auto p = currentBuildParams (bpm);
+        if (! (p == lastBuilt))
+        {
+            startBuild (p);
+            st = State::Building;
+        }
+    }
+    else if (st == State::Building)
+    {
+        const auto p = currentBuildParams (bpm);
+        if (! (p == building))
+            startBuild (p);
+    }
+
+    switch (st)
+    {
         case State::Idle:      break; // passthrough
+        case State::Armed:     processArmed (buffer, n); break;
+        case State::Recording: writeCapture (buffer, 0, n); break;
+        case State::Building:  buildStep(); break;
+        case State::Playing:   renderPlayback (buffer, n); break;
     }
 }
 
-void SeventhRiserAudioProcessor::recordBlock (juce::AudioBuffer<float>& buffer, int n)
+//==============================================================================
+juce::File SeventhRiserAudioProcessor::exportWav (const juce::File& target)
 {
-    const int cap = clip.getNumSamples();
-    const int toWrite = juce::jmin (n, cap - recPos);
+    if (! swellReady.load())
+        return {};
 
-    if (toWrite > 0)
-    {
-        clip.copyFrom (0, recPos, buffer, 0, 0, toWrite);
-        clip.copyFrom (1, recPos, buffer, 1, 0, toWrite);
-        recPos += toWrite;
-        clipLength.store (recPos);
-    }
+    const int gen = buildGeneration.load();
+    const int len = juce::jmin (swellLength.load(), swell.getNumSamples());
+    if (len <= 0)
+        return {};
 
-    if (recPos >= cap)
-        stopRecording();
-}
+    juce::AudioBuffer<float> copy (2, len);
+    for (int ch = 0; ch < 2; ++ch)
+        copy.copyFrom (ch, 0, swell, ch, 0, len);
 
-void SeventhRiserAudioProcessor::renderRiser (juce::AudioBuffer<float>& buffer, int n, double bpm)
-{
-    if (wet.getNumSamples() < n)
-        wet.setSize (2, n, false, false, true);
+    // se nel frattempo e' ripartita una costruzione, la copia non e' valida
+    if (gen != buildGeneration.load() || ! swellReady.load())
+        return {};
 
-    const int clipLen = juce::jmin (clipLength.load(), clip.getNumSamples());
+    target.deleteFile();
+    std::unique_ptr<juce::FileOutputStream> stream (target.createOutputStream());
+    if (stream == nullptr)
+        return {};
 
-    const float pitchSemis  = pPitch->load();
-    const float hpAmt       = pHp->load();
-    const float delayAmt    = pDelay->load();
-    const float reverbAmt   = pReverb->load();
-    const float stutterAmt  = pStutter->load();
-    const float widthAmt    = pWidth->load();
-    const float deessAmt    = pDeess->load();
-    const float compAmt     = pComp->load();
-    const float curve       = pCurve->load();
-    const float mix         = pMix->load();
-    const float outGain     = juce::Decibels::decibelsToGain (pOut->load());
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> writer (wav.createWriterFor (stream.get(), sampleRate, 2, 24, {}, 0));
+    if (writer == nullptr)
+        return {};
 
-    const int tailSamples = (int) (pTail->load() * sampleRate);
-    const int total       = clipLen + tailSamples;
-    const int fadeLen     = juce::jmax ((int) (0.01 * sampleRate), tailSamples / 2);
+    stream.release(); // ora lo possiede il writer
+    writer->writeFromAudioSampleBuffer (copy, 0, len);
+    writer.reset();
 
-    const float beatSec = (float) (60.0 / bpm);
-    const float expo    = std::pow (2.5f, curve); // curve > 0: parte piano e accelera
-
-    const float* cl = clip.getReadPointer (0);
-    const float* cr = clip.getReadPointer (1);
-    float* wl = wet.getWritePointer (0);
-    float* wr = wet.getWritePointer (1);
-    float* L  = buffer.getWritePointer (0);
-    float* R  = buffer.getWritePointer (1);
-
-    const int startPos = playPos;
-    int processed = 0;
-
-    float pr = prShaped;
-    float cyclesPerSec = 1.0f, depth = 0.0f, fb = 0.25f, delayWet = 0.0f, ratioTarget = 1.0f;
-
-    for (int i = 0; i < n; ++i)
-    {
-        if (playPos >= total)
-            break;
-
-        // parametri "a controllo" aggiornati ogni 32 campioni
-        if ((i & 31) == 0)
-        {
-            const float p01 = clipLen > 0 ? juce::jlimit (0.0f, 1.0f, (float) playPos / (float) clipLen) : 1.0f;
-            pr = std::pow (p01, expo);
-
-            ratioTarget = std::pow (2.0f, pitchSemis * pr / 12.0f);
-
-            const float hz = juce::jmin (20.0f * std::pow (300.0f, hpAmt * pr), (float) sampleRate * 0.45f);
-            for (auto& f : hp)
-                f.setCutoffFrequency (hz);
-
-            // delay: da 1/4 a 1/16 mentre sale
-            const float delaySamples = beatSec * (float) sampleRate * juce::jmap (pr, 1.0f, 0.25f);
-            delayLine.setTarget (juce::jlimit (64.0f, (float) (sampleRate * 4.0), delaySamples));
-            fb       = juce::jmin (0.85f, 0.25f + 0.6f * pr * delayAmt);
-            delayWet = delayAmt * (0.2f + 0.6f * pr);
-
-            // stutter: 1/4 -> 1/8 -> 1/16 -> 1/32
-            const float step = pr < 0.25f ? 1.0f : pr < 0.5f ? 2.0f : pr < 0.75f ? 4.0f : 8.0f;
-            cyclesPerSec = step / beatSec;
-            depth = stutterAmt * juce::jlimit (0.0f, 1.0f, (pr - 0.1f) / 0.4f);
-        }
-
-        float l = playPos < clipLen ? cl[playPos] : 0.0f;
-        float r = playPos < clipLen ? cr[playPos] : 0.0f;
-
-        // 1) compressore
-        comp.process (l, r, compAmt);
-
-        // 2) pitch shift
-        ratioS += (ratioTarget - ratioS) * 0.002f;
-        {
-            const float inL = l, inR = r;
-            pitch.process (l, r, ratioS);
-            const float pm = juce::jlimit (0.0f, 1.0f, (ratioS - 1.0f) * 30.0f); // evita il comb a ratio = 1
-            l = inL + pm * (l - inL);
-            r = inR + pm * (r - inR);
-        }
-
-        // 3) de-esser (dopo il pitch, dove le "S" diventano taglienti)
-        deesser.process (l, r, deessAmt);
-
-        // 4) high-pass sweep (2 filtri in serie = 24 dB/ott)
-        l = hp[1].processSample (0, hp[0].processSample (0, l));
-        r = hp[1].processSample (1, hp[0].processSample (1, r));
-
-        // 5) stutter
-        const float gate = stutter.next (cyclesPerSec, depth);
-        l *= gate;
-        r *= gate;
-
-        // 6) delay ping-pong
-        delayLine.process (l, r, fb, delayWet);
-
-        wl[i] = l;
-        wr[i] = r;
-
-        ++playPos;
-        ++processed;
-    }
-
-    if (processed > 0)
-    {
-        // 7) reverb sempre piu' grande e luminoso
-        juce::Reverb::Parameters rp;
-        rp.roomSize   = 0.35f + 0.6f * pr;
-        rp.damping    = 0.5f - 0.35f * pr;
-        rp.width      = 1.0f;
-        rp.freezeMode = 0.0f;
-        rp.dryLevel   = 1.0f;
-        rp.wetLevel   = reverbAmt * (0.05f + 0.25f * pr);
-        reverb.setParameters (rp);
-        reverb.processStereo (wl, wr, processed);
-
-        // 8) stereo width + fade finale + mix
-        const float widen = 1.0f + widthAmt * pr * 2.5f;
-
-        for (int i = 0; i < processed; ++i)
-        {
-            float l = wl[i], r = wr[i];
-
-            const float m = 0.5f * (l + r);
-            const float s = 0.5f * (l - r) * widen;
-            l = m + s;
-            r = m - s;
-
-            const float fade = juce::jlimit (0.0f, 1.0f, (float) (total - (startPos + i)) / (float) fadeLen);
-            const float g = fade * outGain;
-
-            L[i] = L[i] * (1.0f - mix) + l * g * mix;
-            R[i] = R[i] * (1.0f - mix) + r * g * mix;
-        }
-    }
-
-    prShaped = pr;
-    riseAmount.store (pr);
-    playProgress.store (clipLen > 0 ? juce::jlimit (0.0f, 1.0f, (float) playPos / (float) clipLen) : 0.0f);
-
-    if (playPos >= total)
-        stopPlayback();
+    return target;
 }
 
 //==============================================================================

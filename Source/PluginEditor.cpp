@@ -8,7 +8,9 @@ SeventhRiserAudioProcessorEditor::SeventhRiserAudioProcessorEditor (SeventhRiser
       autoAttachment (p.apvts, "autostart", autoToggle)
 {
     setLookAndFeel (&lnf);
-    setSize (900, 580);
+    setResizable (true, true);
+    setResizeLimits (560, 380, 1200, 800);
+    setSize (720, 480);
 
     addAndMakeVisible (wave);
     addAndMakeVisible (ring);
@@ -104,25 +106,27 @@ void SeventhRiserAudioProcessorEditor::paint (juce::Graphics& g)
 void SeventhRiserAudioProcessorEditor::resized()
 {
     auto b = getLocalBounds();
-    b.removeFromTop (70);
-    b.removeFromBottom (20);
-    auto content = b.reduced (30, 0);
+    b.removeFromTop (66);
+    b.removeFromBottom (14);
+    auto content = b.reduced (24, 0);
 
-    wave.setBounds (content.removeFromTop (170));
-    content.removeFromTop (10);
+    const int waveH = juce::jmax (80, (int) ((float) content.getHeight() * 0.30f));
+    wave.setBounds (content.removeFromTop (waveH));
+    content.removeFromTop (8);
 
-    auto transport = content.removeFromTop (40);
+    auto transport = content.removeFromTop (36);
     for (auto* btn : { &recButton, &playButton, &stopButton, &clearButton })
     {
-        btn->setBounds (transport.removeFromLeft (110));
-        transport.removeFromLeft (10);
+        btn->setBounds (transport.removeFromLeft (96));
+        transport.removeFromLeft (8);
     }
-    autoToggle.setBounds (transport.removeFromRight (170));
+    autoToggle.setBounds (transport.removeFromRight (150));
 
-    content.removeFromTop (14);
+    content.removeFromTop (8);
 
-    ring.setBounds (content.removeFromLeft (230));
-    content.removeFromLeft (20);
+    const int ringW = juce::jmin (230, (int) ((float) content.getWidth() * 0.27f));
+    ring.setBounds (content.removeFromLeft (ringW));
+    content.removeFromLeft (12);
 
     const int cols = 6, rows = 2;
     const int cellW = content.getWidth() / cols;

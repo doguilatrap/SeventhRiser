@@ -61,7 +61,8 @@ SeventhRiserAudioProcessorEditor::SeventhRiserAudioProcessorEditor (SeventhRiser
     struct KnobDef { const char* id; const char* label; };
     const KnobDef defs[] = {
         { "capture", "CAPTURE" }, { "length", "LENGTH" }, { "decay",  "DECAY"  },
-        { "damp",    "DAMP"    }, { "width",  "WIDTH"  }, { "out",    "OUTPUT" }
+        { "damp",    "DAMP"    }, { "width",  "WIDTH"  }, { "out",    "OUTPUT" },
+        { "stutter", "STUTTER" }, { "stutterrate", "S. RATE" }
     };
 
     for (auto& d : defs)
@@ -165,7 +166,7 @@ void SeventhRiserAudioProcessorEditor::resized()
     ring.setBounds (content.removeFromLeft (ringW));
     content.removeFromLeft (12);
 
-    const int cols = 3, rows = 2;
+    const int cols = 4, rows = 2;
     const int cellW = content.getWidth() / cols;
     const int cellH = content.getHeight() / rows;
 

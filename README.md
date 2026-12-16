@@ -1,36 +1,40 @@
 # SeventhRiser
 
-Plugin VST3 per FL Studio (e altri DAW) che trasforma una registrazione vocale in un **vocal riser**.
-Interfaccia futuristica viola/blu, scritta in C++ con [JUCE](https://juce.com).
+Plugin VST3 per FL Studio che crea un **reverse vocal riser** partendo dalla voce.
+Fa in automatico il procedimento manuale: prendi la primissima parte della voce, la inverti,
+aggiungi un riverbero con decay alto, consolidi lasciando la coda (*leave remainder*), inverti di nuovo
+e metti il risultato a tempo con la take originale.
 
 ## Come si usa
 
-1. Metti SeventhRiser su un canale del mixer di FL Studio.
-2. Premi **REC**, fai suonare la parte vocale che vuoi (o la tua voce), premi di nuovo **REC** per fermare.
-3. Premi **PLAY**: la clip viene riprodotta e trasformata, con tutti i moduli che salgono insieme fino al climax.
-4. Con **AUTO START** attivo il riser parte da solo quando premi play nel DAW.
-5. Per ottenere l'audio: registra l'uscita del canale (Edison, o rendering della traccia).
+1. Metti SeventhRiser sul canale del mixer che contiene la voce.
+2. Premi **REC**: il plugin e in attesa (ARMED).
+3. Fai partire FL Studio poco prima della voce. La cattura parte al **primo suono** e dura **CAPTURE** secondi.
+4. Il plugin costruisce il riser da solo (BUILD): clip invertita, riverbero lungo con coda, inversione.
+5. **PLAY** per ascoltarlo (si somma alla voce che passa nel canale).
+6. **SAVE WAV** salva il file, **DRAG WAV** (tieni premuto e trascina) lo porta nel playlist.
+7. Posiziona l'**inizio del file LENGTH battute prima dell'inizio della voce**: la linea viola VOCAL nel plugin
+   mostra dove la voce entra nel file. Cosi il riser e a tempo con la take.
 
-La clip dura al massimo 30 secondi e viene riprodotta alla velocita originale: la durata del riser e la durata della clip.
+Se cambi una manopola, il riser si ricostruisce da solo.
+Con **AUTO START** il riser parte quando premi play in FL Studio: utile per sentirlo insieme alla voce.
 
-## Moduli (tutti guidati dalla salita del riser)
+## Controlli
 
-| Modulo | Cosa fa |
+| Controllo | Cosa fa |
 |---|---|
-| Compressore | compressione in ingresso (COMP) |
-| Pitch | la voce sale fino a +24 semitoni (PITCH) |
-| De-esser | domina le "S" tagliente dopo il pitch (DE-ESS) |
-| High-pass sweep | la voce si assottiglia mentre sale (HP SWEEP) |
-| Stutter | tagli ritmici 1/4, 1/8, 1/16, 1/32 sincronizzati al BPM (STUTTER) |
-| Delay ping-pong | ripetizioni sempre piu fitte e con feedback crescente (DELAY) |
-| Reverb | sempre piu grande e luminoso (REVERB) |
-| Stereo width | l'immagine si allarga (WIDTH) |
-
-Altri controlli: **CURVE** (forma della salita), **TAIL** (coda dopo la fine della clip), **MIX**, **OUTPUT**.
+| CAPTURE | quanti secondi di voce catturare dal primo suono |
+| LENGTH | durata della salita in battute (la coda del riverbero), usa il BPM del DAW |
+| DECAY | durata del riverbero (piu alto = coda piu lunga) |
+| DAMP | smorza gli alti (piu alto = piu scuro) |
+| WIDTH | larghezza stereo del riverbero |
+| STUTTER | quanto la salita viene tagliata a tempo (0 = spento); il ritmo accelera verso la voce |
+| S. RATE | divisione piu veloce dello stutter: 1/8, 1/16 o 1/32 |
+| OUTPUT | volume del riser |
 
 ## Compilare
 
-Servono CMake 3.22+ e un compilatore C++17 (Visual Studio 2022 su Windows). JUCE viene scaricato in automatico.
+Servono CMake 3.22+ e un compilatore C++17. JUCE viene scaricato in automatico.
 
 ```
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -38,17 +42,13 @@ cmake --build build --config Release
 ```
 
 Il plugin si trova in `build/SeventhRiser_artefacts/Release/VST3/SeventhRiser.vst3`.
-Copialo in `C:\Program Files\Common Files\VST3`, poi in FL Studio:
-*Options > Manage plugins > Find installed plugins*.
-
 Su GitHub la build parte da sola (tab **Actions**) e l'`.vst3` si scarica dagli *Artifacts*.
 
-## Limiti della versione 0.1
+## Limiti della versione 0.2
 
-- La clip registrata **non viene salvata** nel progetto di FL Studio.
-- Il pitch shifter e granulare: non preserva il formante.
-- Nessun visualizzatore dello spettro (c'e la forma d'onda con playhead).
-- UI a dimensione fissa (900x580).
+- La clip catturata non viene salvata nel progetto: salva il WAV.
+- Il trascinamento diretto nel playlist (DRAG WAV) puo non funzionare con tutte le versioni di FL Studio: usa SAVE WAV.
+- Clip massima 8 secondi, coda massima 12 secondi.
 
 ## Licenza
 

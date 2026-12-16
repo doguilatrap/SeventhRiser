@@ -69,13 +69,14 @@ public:
 private:
     struct BuildParams
     {
-        float beats = 0.0f, decay = 0.0f, damp = 0.0f, width = 0.0f, bpm = 0.0f;
-        int clipLen = 0;
+        float beats = 0.0f, decay = 0.0f, damp = 0.0f, width = 0.0f, bpm = 0.0f, stutter = 0.0f;
+        int clipLen = 0, maxStep = 0;
 
         bool operator== (const BuildParams& o) const
         {
             return beats == o.beats && decay == o.decay && damp == o.damp
-                && width == o.width && bpm == o.bpm && clipLen == o.clipLen;
+                && width == o.width && bpm == o.bpm && clipLen == o.clipLen
+                && stutter == o.stutter && maxStep == o.maxStep;
         }
     };
 
@@ -100,6 +101,8 @@ private:
     std::atomic<float>* pDecay   = nullptr;
     std::atomic<float>* pDamp    = nullptr;
     std::atomic<float>* pWidth   = nullptr;
+    std::atomic<float>* pStutter = nullptr;
+    std::atomic<float>* pStutterRate = nullptr;
     std::atomic<float>* pOut     = nullptr;
     std::atomic<float>* pAuto    = nullptr;
 

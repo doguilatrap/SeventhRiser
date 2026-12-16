@@ -42,6 +42,10 @@ juce::AudioProcessorValueTreeState::ParameterLayout SeventhRiserAudioProcessor::
     // smorzamento alte frequenze (piu alto = piu scuro)
     layout.add (std::make_unique<P> (ID { "damp", 1 },    "Damp",    R (0.0f, 1.0f, 0.001f), 0.35f, percentAttr()));
     layout.add (std::make_unique<P> (ID { "width", 1 },   "Width",   R (0.0f, 1.0f, 0.001f), 1.0f,  percentAttr()));
+    // stutter: ritmo che accelera verso la voce (1/4 -> 1/8 -> 1/16 -> 1/32)
+    layout.add (std::make_unique<P> (ID { "stutter", 1 }, "Stutter", R (0.0f, 1.0f, 0.001f), 0.0f, percentAttr()));
+    layout.add (std::make_unique<juce::AudioParameterChoice> (ID { "stutterrate", 1 }, "Stutter Rate",
+                                                              juce::StringArray { "1/8", "1/16", "1/32" }, 2));
     layout.add (std::make_unique<P> (ID { "out", 1 },     "Output",  R (-24.0f, 6.0f, 0.1f), 0.0f,  unitAttr ("dB")));
     layout.add (std::make_unique<juce::AudioParameterBool> (ID { "autostart", 1 }, "Auto Start", false));
 
@@ -60,6 +64,8 @@ SeventhRiserAudioProcessor::SeventhRiserAudioProcessor()
     pDecay   = apvts.getRawParameterValue ("decay");
     pDamp    = apvts.getRawParameterValue ("damp");
     pWidth   = apvts.getRawParameterValue ("width");
+    pStutter = apvts.getRawParameterValue ("stutter");
+    pStutterRate = apvts.getRawParameterValue ("stutterrate");
     pOut     = apvts.getRawParameterValue ("out");
     pAuto    = apvts.getRawParameterValue ("autostart");
 }
@@ -185,6 +191,8 @@ SeventhRiserAudioProcessor::BuildParams SeventhRiserAudioProcessor::currentBuild
     p.width   = pWidth->load();
     p.bpm     = (float) bpm;
     p.clipLen = clipLength.load();
+    p.stutter = pStutter->load();
+    p.maxStep = 2 << juce::jlimit (0, 2, juce::roundToInt (pStutterRate->load()));
     return p;
 }
 
@@ -256,6 +264,35 @@ void SeventhRiserAudioProcessor::finishBuild()
     // 3) reverse di nuovo: la coda del riverbero ora sale verso la voce
     std::reverse (a, a + buildTotal);
     std::reverse (b, b + buildTotal);
+
+    // 4) stutter: tagli ritmici sincronizzati al BPM che accelerano verso la voce
+    if (building.stutter > 0.001f)
+    {
+        const float beatSec = 60.0f / building.bpm;
+        const float smoothCoef = 1.0f - std::exp (-1.0f / (0.0012f * (float) sampleRate));
+        float phase = 0.0f, smoothed = 1.0f;
+
+        for (int i = 0; i < buildTotal; ++i)
+        {
+            // avanzamento della salita: 0 all'inizio del file, 1 dove entra la voce
+            const float p = tailSamples > 0 ? juce::jmin (1.0f, (float) i / (float) tailSamples) : 1.0f;
+
+            float step = p < 0.25f ? 1.0f : p < 0.5f ? 2.0f : p < 0.75f ? 4.0f : 8.0f;
+            step = juce::jmin (step, (float) building.maxStep);
+
+            const float depth = building.stutter * juce::jlimit (0.0f, 1.0f, (p - 0.1f) / 0.4f);
+
+            phase += (step / beatSec) / (float) sampleRate;
+            phase -= std::floor (phase);
+
+            const float target = phase < 0.6f ? 1.0f : 0.0f;
+            smoothed += (target - smoothed) * smoothCoef;
+
+            const float gain = 1.0f - depth * (1.0f - smoothed);
+            a[i] *= gain;
+            b[i] *= gain;
+        }
+    }
 
     float peak = 0.0f;
     for (int i = 0; i < buildTotal; ++i)
